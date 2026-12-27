@@ -1,0 +1,6 @@
+{
+  "name": "subscription-checker",
+  "private": true,
+  "license": "MIT",
+  "scripts": { "test": "node test/test.js" }
+}
