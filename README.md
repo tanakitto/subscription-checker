@@ -4,7 +4,7 @@ A free Google Sheet that reads the receipts in your Gmail and lists the subscrip
 
 It runs inside your own Google account. There is no server, no sign-up and no tracking.
 
-**[Make your own copy (English)](https://docs.google.com/spreadsheets/d/1bZDktuqLd3VMa31y4gJDqv1jid4xfLRVpkBtdBAvUa8/copy)** · **[ทำสำเนาฉบับภาษาไทย](https://docs.google.com/spreadsheets/d/1zGtG9VbRHAKtssitr8yG3he6BaIgdbS1HIAzy5AFJsQ/copy)** · [Guide in Thai](https://tanakitto.me/subscription-checker/)
+**[Make your own copy (English)](https://docs.google.com/spreadsheets/d/1bZDktuqLd3VMa31y4gJDqv1jid4xfLRVpkBtdBAvUa8/copy)** · **[ทำสำเนาฉบับภาษาไทย](https://docs.google.com/spreadsheets/d/1zGtG9VbRHAKtssitr8yG3he6BaIgdbS1HIAzy5AFJsQ/copy)** · [Guide in English](https://tanakitto.me/subscription-checker/en/) · [คู่มือภาษาไทย](https://tanakitto.me/subscription-checker/)
 
 ## How to use it
 
