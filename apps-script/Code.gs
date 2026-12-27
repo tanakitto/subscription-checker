@@ -5,9 +5,12 @@
  *   2. edit this one spreadsheet
  * It has no permission to contact any website or server, so nothing can leave your account.
  */
-const TAB = 'Subscriptions';
-const HEAD = ['Service', 'Still using it?', 'Why check it', 'Cost', 'Currency', 'Every', 'Cost per year', 'Last charged',
-  'Next charge (estimate)', 'Status', 'How to cancel', 'Reminder', 'Receipt', 'Id'];
+const COLS = 14; // the last column is a hidden Id
+/** Thai when this is the Thai copy of the sheet (it has a tab named เริ่มต้น or ค่าสมาชิก), English otherwise. */
+function text_() {
+  const ss = SpreadsheetApp.getActive();
+  return ss.getSheetByName(TEXT.th.start) || ss.getSheetByName(TEXT.th.tab) ? TEXT.th : TEXT.en;
+}
 const TOP = 6; // header row; the summary sits above it
 const RECENT_DAYS = 100; // every billing email this new is looked at; older ones only if they mention a yearly plan
 const MAX_RECENT = 300, MAX_OLDER = 40, MAX_FULL = 54;
@@ -20,41 +23,39 @@ const QUERY_OLDER = 'older_than:' + RECENT_DAYS + 'd newer_than:400d ' + BILLS
   + ' {annual annually yearly "per year" "1 year" "12 months" "one year" รายปี "1 ปี"}';
 
 function onOpen() {
-  SpreadsheetApp.getUi().createMenu('▶ Subscription Checker')
-    .addItem('Find my subscriptions', 'scan')
+  const T = text_();
+  SpreadsheetApp.getUi().createMenu(T.menu)
+    .addItem(T.find, 'scan')
     .addToUi();
 }
 
 /** The one button. It scans and shows the list. */
 function scan() {
-  const ui = SpreadsheetApp.getUi(), ss = SpreadsheetApp.getActive();
+  const ui = SpreadsheetApp.getUi(), ss = SpreadsheetApp.getActive(), T = text_();
   // One scan at a time: two at once would write over each other.
   const lock = LockService.getDocumentLock();
   if (!lock.tryLock(1000)) {
-    ui.alert('A scan is already running', 'Please wait for it to finish. It takes a minute or two.', ui.ButtonSet.OK);
+    ui.alert(T.busyTitle, T.busyBody, ui.ButtonSet.OK);
     return;
   }
-  ss.toast('Reading your receipts. This takes a minute or two.', 'Please wait', -1);
+  ss.toast(T.waitBody, T.waitTitle, -1);
   let r;
-  try { r = runScan_(); SpreadsheetApp.flush(); } catch (err) {
+  try { r = runScan_(T); SpreadsheetApp.flush(); } catch (err) {
     lock.releaseLock();
     ss.toast('', '', 1);
-    ui.alert('The scan did not finish', (BUSY.test(err.message) ? 'Gmail is busy right now. ' : '') + 'Please try again in a few minutes. Nothing in your Gmail was changed.\n\nDetails: ' + String(err.message).slice(0, 200), ui.ButtonSet.OK);
+    ui.alert(T.failTitle, (BUSY.test(err.message) ? T.gmailBusy : '') + T.failBody + String(err.message).slice(0, 200), ui.ButtonSet.OK);
     return;
   }
   lock.releaseLock();
   ss.toast('', '', 1);
-  ss.setActiveSheet(ss.getSheetByName(TAB));
-  const found = r.found ? 'Found ' + r.found + ' subscription' + (r.found === 1 ? '' : 's') + '. Choose Yes or No in "Still using it?" to see what you can save.'
-    : 'No subscriptions found in your receipts. You can add them by hand in the list.';
-  const note = r.partial ? '\n\nYou have a lot of billing emails, so some older ones were skipped.' : '';
-  ui.alert('Done', found + note, ui.ButtonSet.OK);
+  ss.setActiveSheet(ss.getSheetByName(T.tab));
+  ui.alert(T.done, (r.found ? T.found(r.found) : T.none) + (r.partial ? T.partial : ''), ui.ButtonSet.OK);
 }
 
-function runScan_() {
+function runScan_(T) {
   const got = fetchMails_();
   const subs = findSubscriptions_(got.mails, Date.now());
-  writeSheet_(subs, Date.now());
+  writeSheet_(subs, Date.now(), T || text_());
   return { read: got.mails.length, partial: got.partial, found: subs.filter(s => s.state === 'active').length };
 }
 
@@ -151,59 +152,59 @@ function link_(url, label) { return url ? '=HYPERLINK("' + url + '","' + label +
 /** Text from an email must never run as a formula. */
 function safe_(s) { s = String(s == null ? '' : s); return /^[=+\-@]/.test(s) ? "'" + s : s; }
 
-function writeSheet_(subs, now) {
+function writeSheet_(subs, now, T) {
   const ss = SpreadsheetApp.getActive();
-  const sh = ss.getSheetByName(TAB) || ss.insertSheet(TAB, 0);
+  const sh = ss.getSheetByName(T.tab) || ss.insertSheet(T.tab, 0);
   const kept = {}, manual = [];
   if (sh.getLastRow() > TOP) {
-    sh.getRange(TOP + 1, 1, sh.getLastRow() - TOP, HEAD.length).getValues().forEach(r => {
+    sh.getRange(TOP + 1, 1, sh.getLastRow() - TOP, COLS).getValues().forEach(r => {
       if (r[13]) kept[r[13]] = r[1]; else if (r[0]) manual.push(r); // rows without an Id were typed by the user
     });
   }
   const rank = { active: 0, cancelled: 1, ended: 2 };
-  const rows = subs.map(s => ({ s, why: reasons_(s, subs, kept[s.key], now) }))
+  const rows = subs.map(s => ({ s, why: reasons_(s, subs, kept[s.key], now, T) }))
     .sort((a, b) => rank[a.s.state] - rank[b.s.state] || b.why.length - a.why.length || (perYear_(b.s.amount, b.s.every) || 0) - (perYear_(a.s.amount, a.s.every) || 0))
-    .map(({ s, why }) => [safe_(s.service + (s.via && !s.service.startsWith(s.via) ? ' (via ' + s.via + ')' : '')), kept[s.key] || '', why.join('; '),
-      s.amount || '', s.currency, s.every, s.sameAs ? '' : perYear_(s.amount, s.every) || '', s.last ? new Date(s.last) : '', s.next && s.state === 'active' ? new Date(s.next) : '',
-      s.trial && s.state === 'active' ? 'Free trial' : { active: 'Active', cancelled: 'Cancelled', ended: 'Probably ended' }[s.state], '=HYPERLINK("' + s.cancel + '","How to cancel")', link_(remindLink_(s, now), 'Add to my calendar'), '=HYPERLINK("https://mail.google.com/mail/u/0/#all/' + s.mailId + '","See receipt")', s.key])
+    .map(({ s, why }) => [safe_(s.unclear && s.via && T !== TEXT.en ? fill_(T.payment, s.via) : s.service + (s.via && !s.service.startsWith(s.via) ? fill_(T.via, s.via) : '')), kept[s.key] || '', why.join('; '),
+      s.amount || '', s.currency, T.every[s.every] || '', s.sameAs ? '' : perYear_(s.amount, s.every) || '', s.last ? new Date(s.last) : '', s.next && s.state === 'active' ? new Date(s.next) : '',
+      s.trial && s.state === 'active' ? T.status.trial : T.status[s.state], link_(s.cancel, T.cancel), link_(remindLink_(s, now, T), T.remind), link_('https://mail.google.com/mail/u/0/#all/' + s.mailId, T.receipt), s.key])
     .concat(manual);
 
   sh.clearContents();
-  if (sh.getMaxRows() > TOP) sh.getRange(TOP + 1, 1, sh.getMaxRows() - TOP, HEAD.length).setBackground(null);
-  sh.getRange(TOP, 1, 1, HEAD.length).setValues([HEAD]).setFontWeight('bold').setBackground('#1f3a5f').setFontColor('#ffffff');
+  if (sh.getMaxRows() > TOP) sh.getRange(TOP + 1, 1, sh.getMaxRows() - TOP, COLS).setBackground(null);
+  sh.getRange(TOP, 1, 1, COLS).setValues([T.head]).setFontWeight('bold').setBackground('#1f3a5f').setFontColor('#ffffff');
   if (rows.length) {
-    sh.getRange(TOP + 1, 1, rows.length, HEAD.length).setValues(rows);
+    sh.getRange(TOP + 1, 1, rows.length, COLS).setValues(rows);
     rows.forEach((r, i) => { if (r[2]) sh.getRange(TOP + 1 + i, 1, 1, 3).setBackground('#fff3cd'); });
     sh.getRange(TOP + 1, 8, rows.length, 2).setNumberFormat('yyyy-mm-dd');
     sh.getRange(TOP + 1, 4, rows.length, 1).setNumberFormat('#,##0.00');
     sh.getRange(TOP + 1, 7, rows.length, 1).setNumberFormat('#,##0.00');
   }
   sh.getRange(TOP + 1, 2, Math.max(rows.length, 1) + 50, 1).setDataValidation(
-    SpreadsheetApp.newDataValidation().requireValueInList(['Yes', 'No', 'Not sure'], true).build());
+    SpreadsheetApp.newDataValidation().requireValueInList(T.answers, true).build());
   sh.setFrozenRows(TOP);
   sh.hideColumns(14);
   [210, 120, 330].forEach((w, i) => sh.setColumnWidth(i + 1, w));
   sh.getRange(TOP + 1, 1, Math.max(rows.length, 1), 3).setWrap(true).setVerticalAlignment('top');
-  writeSummary_(sh, rows);
+  writeSummary_(sh, rows, T);
 }
 
 /** Totals stay separate for each currency; no exchange rates are guessed. */
 function totals_(rows) {
   const all = {}, save = {};
   rows.forEach(r => {
-    if (!r[6] || (r[9] && r[9] !== 'Active')) return;
+    if (!r[6] || (r[9] && !isActive_(r[9]))) return;
     all[r[4]] = (all[r[4]] || 0) + Number(r[6]);
-    if (r[1] === 'No') save[r[4]] = (save[r[4]] || 0) + Number(r[6]);
+    if (isNo_(r[1])) save[r[4]] = (save[r[4]] || 0) + Number(r[6]);
   });
   const show = o => Object.keys(o).sort().map(c => c + ' ' + o[c].toLocaleString('en-US', { maximumFractionDigits: 0 })).join(' + ') || '0';
   return { all: show(all), save: show(save) };
 }
 
-function writeSummary_(sh, rows) {
+function writeSummary_(sh, rows, T) {
+  T = T || text_();
   const n = sh.getLastRow() - TOP;
-  const t = totals_(rows || (n > 0 ? sh.getRange(TOP + 1, 1, n, HEAD.length).getValues() : []));
-  sh.getRange(1, 1, 4, 2).setValues([['Subscription Checker', ''], ['You pay per year', t.all], ['You can save per year', t.save],
-    ['Only finds services that email you a receipt. Add others by hand below the list.', '']]);
+  const t = totals_(rows || (n > 0 ? sh.getRange(TOP + 1, 1, n, COLS).getValues() : []));
+  sh.getRange(1, 1, 4, 2).setValues([[T.title, ''], [T.perYear, t.all], [T.save, t.save], [T.hint, '']]);
   sh.getRange(1, 1).setFontSize(16).setFontWeight('bold');
   sh.getRange(2, 1, 2, 2).setFontWeight('bold');
 }
@@ -211,34 +212,17 @@ function writeSummary_(sh, rows) {
 /** Updates the savings as soon as "Still using it?" changes. */
 function onEdit(e) {
   const sh = e.range.getSheet();
-  if (sh.getName() === TAB && e.range.getRow() > TOP) writeSummary_(sh);
+  const name = sh.getName();
+  if ((name === TEXT.en.tab || name === TEXT.th.tab) && e.range.getRow() > TOP) writeSummary_(sh);
 }
 
 /** For the maker only: builds the Start tab once, before the sheet is shared as a copy link. */
-function prepareTemplate() {
+function prepareTemplate() { startTab_(TEXT.en); }
+function prepareTemplateThai() { startTab_(TEXT.th); }
+function startTab_(T) {
   const ss = SpreadsheetApp.getActive();
-  const sh = ss.getSheetByName('Start') || ss.insertSheet('Start', 0);
-  const heads = ['Why you can trust it', 'Check it yourself', 'Good to know'];
-  const lines = ['Find the subscriptions you forgot about', '',
-    '1.  At the top of this page, click  ▶ Subscription Checker  >  Find my subscriptions.',
-    '     The menu appears a few seconds after the page opens.',
-    '2.  Google asks for permission. Choose your account.',
-    '     If you see "Google hasn\'t verified this app", click Advanced, then "Go to Subscription Checker". Then click Allow.',
-    '     You see this warning because this is your own private copy, not an app from a store.',
-    '3.  If nothing happens after you allow it, click  Find my subscriptions  once more.',
-    '4.  Your list opens. Choose Yes or No for each one, then use the "How to cancel" link.', '',
-    heads[0],
-    'It asks for two permissions only: read your Gmail, and edit this one sheet.',
-    'It cannot send email. It cannot change or delete anything in Gmail. It cannot open your other files.',
-    'It has no permission to contact any website or server, so your data has nowhere to go. The maker never sees it.',
-    'It never cancels anything, and it never opens links from your emails.', '',
-    heads[1],
-    'See every line of the code: click Extensions > Apps Script. You can paste it into any AI assistant and ask "is this safe?"',
-    'See the permissions: in that same window, click Project Settings and tick "Show appsscript.json". The whole list is two lines.',
-    'Remove its access whenever you like: myaccount.google.com/connections', '',
-    heads[2],
-    'It only finds services that email you a receipt. Add the others by hand under the list.',
-    'Costs and dates are estimates. Check the receipt before you decide.'];
+  const sh = ss.getSheetByName(T.start) || ss.insertSheet(T.start, 0);
+  const heads = T.startHeads, lines = T.startLines;
   sh.clear();
   sh.getRange(1, 1, lines.length, 1).setValues(lines.map(l => [l])).setFontSize(12).setWrap(true);
   sh.setColumnWidth(1, 760);

@@ -5,9 +5,12 @@
  *   2. edit this one spreadsheet
  * It has no permission to contact any website or server, so nothing can leave your account.
  */
-const TAB = 'Subscriptions';
-const HEAD = ['Service', 'Still using it?', 'Why check it', 'Cost', 'Currency', 'Every', 'Cost per year', 'Last charged',
-  'Next charge (estimate)', 'Status', 'How to cancel', 'Reminder', 'Receipt', 'Id'];
+const COLS = 14; // the last column is a hidden Id
+/** Thai when this is the Thai copy of the sheet (it has a tab named เริ่มต้น or ค่าสมาชิก), English otherwise. */
+function text_() {
+  const ss = SpreadsheetApp.getActive();
+  return ss.getSheetByName(TEXT.th.start) || ss.getSheetByName(TEXT.th.tab) ? TEXT.th : TEXT.en;
+}
 const TOP = 6; // header row; the summary sits above it
 const RECENT_DAYS = 100; // every billing email this new is looked at; older ones only if they mention a yearly plan
 const MAX_RECENT = 300, MAX_OLDER = 40, MAX_FULL = 54;
@@ -20,41 +23,39 @@ const QUERY_OLDER = 'older_than:' + RECENT_DAYS + 'd newer_than:400d ' + BILLS
   + ' {annual annually yearly "per year" "1 year" "12 months" "one year" รายปี "1 ปี"}';
 
 function onOpen() {
-  SpreadsheetApp.getUi().createMenu('▶ Subscription Checker')
-    .addItem('Find my subscriptions', 'scan')
+  const T = text_();
+  SpreadsheetApp.getUi().createMenu(T.menu)
+    .addItem(T.find, 'scan')
     .addToUi();
 }
 
 /** The one button. It scans and shows the list. */
 function scan() {
-  const ui = SpreadsheetApp.getUi(), ss = SpreadsheetApp.getActive();
+  const ui = SpreadsheetApp.getUi(), ss = SpreadsheetApp.getActive(), T = text_();
   // One scan at a time: two at once would write over each other.
   const lock = LockService.getDocumentLock();
   if (!lock.tryLock(1000)) {
-    ui.alert('A scan is already running', 'Please wait for it to finish. It takes a minute or two.', ui.ButtonSet.OK);
+    ui.alert(T.busyTitle, T.busyBody, ui.ButtonSet.OK);
     return;
   }
-  ss.toast('Reading your receipts. This takes a minute or two.', 'Please wait', -1);
+  ss.toast(T.waitBody, T.waitTitle, -1);
   let r;
-  try { r = runScan_(); SpreadsheetApp.flush(); } catch (err) {
+  try { r = runScan_(T); SpreadsheetApp.flush(); } catch (err) {
     lock.releaseLock();
     ss.toast('', '', 1);
-    ui.alert('The scan did not finish', (BUSY.test(err.message) ? 'Gmail is busy right now. ' : '') + 'Please try again in a few minutes. Nothing in your Gmail was changed.\n\nDetails: ' + String(err.message).slice(0, 200), ui.ButtonSet.OK);
+    ui.alert(T.failTitle, (BUSY.test(err.message) ? T.gmailBusy : '') + T.failBody + String(err.message).slice(0, 200), ui.ButtonSet.OK);
     return;
   }
   lock.releaseLock();
   ss.toast('', '', 1);
-  ss.setActiveSheet(ss.getSheetByName(TAB));
-  const found = r.found ? 'Found ' + r.found + ' subscription' + (r.found === 1 ? '' : 's') + '. Choose Yes or No in "Still using it?" to see what you can save.'
-    : 'No subscriptions found in your receipts. You can add them by hand in the list.';
-  const note = r.partial ? '\n\nYou have a lot of billing emails, so some older ones were skipped.' : '';
-  ui.alert('Done', found + note, ui.ButtonSet.OK);
+  ss.setActiveSheet(ss.getSheetByName(T.tab));
+  ui.alert(T.done, (r.found ? T.found(r.found) : T.none) + (r.partial ? T.partial : ''), ui.ButtonSet.OK);
 }
 
-function runScan_() {
+function runScan_(T) {
   const got = fetchMails_();
   const subs = findSubscriptions_(got.mails, Date.now());
-  writeSheet_(subs, Date.now());
+  writeSheet_(subs, Date.now(), T || text_());
   return { read: got.mails.length, partial: got.partial, found: subs.filter(s => s.state === 'active').length };
 }
 
@@ -151,59 +152,59 @@ function link_(url, label) { return url ? '=HYPERLINK("' + url + '","' + label +
 /** Text from an email must never run as a formula. */
 function safe_(s) { s = String(s == null ? '' : s); return /^[=+\-@]/.test(s) ? "'" + s : s; }
 
-function writeSheet_(subs, now) {
+function writeSheet_(subs, now, T) {
   const ss = SpreadsheetApp.getActive();
-  const sh = ss.getSheetByName(TAB) || ss.insertSheet(TAB, 0);
+  const sh = ss.getSheetByName(T.tab) || ss.insertSheet(T.tab, 0);
   const kept = {}, manual = [];
   if (sh.getLastRow() > TOP) {
-    sh.getRange(TOP + 1, 1, sh.getLastRow() - TOP, HEAD.length).getValues().forEach(r => {
+    sh.getRange(TOP + 1, 1, sh.getLastRow() - TOP, COLS).getValues().forEach(r => {
       if (r[13]) kept[r[13]] = r[1]; else if (r[0]) manual.push(r); // rows without an Id were typed by the user
     });
   }
   const rank = { active: 0, cancelled: 1, ended: 2 };
-  const rows = subs.map(s => ({ s, why: reasons_(s, subs, kept[s.key], now) }))
+  const rows = subs.map(s => ({ s, why: reasons_(s, subs, kept[s.key], now, T) }))
     .sort((a, b) => rank[a.s.state] - rank[b.s.state] || b.why.length - a.why.length || (perYear_(b.s.amount, b.s.every) || 0) - (perYear_(a.s.amount, a.s.every) || 0))
-    .map(({ s, why }) => [safe_(s.service + (s.via && !s.service.startsWith(s.via) ? ' (via ' + s.via + ')' : '')), kept[s.key] || '', why.join('; '),
-      s.amount || '', s.currency, s.every, s.sameAs ? '' : perYear_(s.amount, s.every) || '', s.last ? new Date(s.last) : '', s.next && s.state === 'active' ? new Date(s.next) : '',
-      s.trial && s.state === 'active' ? 'Free trial' : { active: 'Active', cancelled: 'Cancelled', ended: 'Probably ended' }[s.state], '=HYPERLINK("' + s.cancel + '","How to cancel")', link_(remindLink_(s, now), 'Add to my calendar'), '=HYPERLINK("https://mail.google.com/mail/u/0/#all/' + s.mailId + '","See receipt")', s.key])
+    .map(({ s, why }) => [safe_(s.unclear && s.via && T !== TEXT.en ? fill_(T.payment, s.via) : s.service + (s.via && !s.service.startsWith(s.via) ? fill_(T.via, s.via) : '')), kept[s.key] || '', why.join('; '),
+      s.amount || '', s.currency, T.every[s.every] || '', s.sameAs ? '' : perYear_(s.amount, s.every) || '', s.last ? new Date(s.last) : '', s.next && s.state === 'active' ? new Date(s.next) : '',
+      s.trial && s.state === 'active' ? T.status.trial : T.status[s.state], link_(s.cancel, T.cancel), link_(remindLink_(s, now, T), T.remind), link_('https://mail.google.com/mail/u/0/#all/' + s.mailId, T.receipt), s.key])
     .concat(manual);
 
   sh.clearContents();
-  if (sh.getMaxRows() > TOP) sh.getRange(TOP + 1, 1, sh.getMaxRows() - TOP, HEAD.length).setBackground(null);
-  sh.getRange(TOP, 1, 1, HEAD.length).setValues([HEAD]).setFontWeight('bold').setBackground('#1f3a5f').setFontColor('#ffffff');
+  if (sh.getMaxRows() > TOP) sh.getRange(TOP + 1, 1, sh.getMaxRows() - TOP, COLS).setBackground(null);
+  sh.getRange(TOP, 1, 1, COLS).setValues([T.head]).setFontWeight('bold').setBackground('#1f3a5f').setFontColor('#ffffff');
   if (rows.length) {
-    sh.getRange(TOP + 1, 1, rows.length, HEAD.length).setValues(rows);
+    sh.getRange(TOP + 1, 1, rows.length, COLS).setValues(rows);
     rows.forEach((r, i) => { if (r[2]) sh.getRange(TOP + 1 + i, 1, 1, 3).setBackground('#fff3cd'); });
     sh.getRange(TOP + 1, 8, rows.length, 2).setNumberFormat('yyyy-mm-dd');
     sh.getRange(TOP + 1, 4, rows.length, 1).setNumberFormat('#,##0.00');
     sh.getRange(TOP + 1, 7, rows.length, 1).setNumberFormat('#,##0.00');
   }
   sh.getRange(TOP + 1, 2, Math.max(rows.length, 1) + 50, 1).setDataValidation(
-    SpreadsheetApp.newDataValidation().requireValueInList(['Yes', 'No', 'Not sure'], true).build());
+    SpreadsheetApp.newDataValidation().requireValueInList(T.answers, true).build());
   sh.setFrozenRows(TOP);
   sh.hideColumns(14);
   [210, 120, 330].forEach((w, i) => sh.setColumnWidth(i + 1, w));
   sh.getRange(TOP + 1, 1, Math.max(rows.length, 1), 3).setWrap(true).setVerticalAlignment('top');
-  writeSummary_(sh, rows);
+  writeSummary_(sh, rows, T);
 }
 
 /** Totals stay separate for each currency; no exchange rates are guessed. */
 function totals_(rows) {
   const all = {}, save = {};
   rows.forEach(r => {
-    if (!r[6] || (r[9] && r[9] !== 'Active')) return;
+    if (!r[6] || (r[9] && !isActive_(r[9]))) return;
     all[r[4]] = (all[r[4]] || 0) + Number(r[6]);
-    if (r[1] === 'No') save[r[4]] = (save[r[4]] || 0) + Number(r[6]);
+    if (isNo_(r[1])) save[r[4]] = (save[r[4]] || 0) + Number(r[6]);
   });
   const show = o => Object.keys(o).sort().map(c => c + ' ' + o[c].toLocaleString('en-US', { maximumFractionDigits: 0 })).join(' + ') || '0';
   return { all: show(all), save: show(save) };
 }
 
-function writeSummary_(sh, rows) {
+function writeSummary_(sh, rows, T) {
+  T = T || text_();
   const n = sh.getLastRow() - TOP;
-  const t = totals_(rows || (n > 0 ? sh.getRange(TOP + 1, 1, n, HEAD.length).getValues() : []));
-  sh.getRange(1, 1, 4, 2).setValues([['Subscription Checker', ''], ['You pay per year', t.all], ['You can save per year', t.save],
-    ['Only finds services that email you a receipt. Add others by hand below the list.', '']]);
+  const t = totals_(rows || (n > 0 ? sh.getRange(TOP + 1, 1, n, COLS).getValues() : []));
+  sh.getRange(1, 1, 4, 2).setValues([[T.title, ''], [T.perYear, t.all], [T.save, t.save], [T.hint, '']]);
   sh.getRange(1, 1).setFontSize(16).setFontWeight('bold');
   sh.getRange(2, 1, 2, 2).setFontWeight('bold');
 }
@@ -211,34 +212,17 @@ function writeSummary_(sh, rows) {
 /** Updates the savings as soon as "Still using it?" changes. */
 function onEdit(e) {
   const sh = e.range.getSheet();
-  if (sh.getName() === TAB && e.range.getRow() > TOP) writeSummary_(sh);
+  const name = sh.getName();
+  if ((name === TEXT.en.tab || name === TEXT.th.tab) && e.range.getRow() > TOP) writeSummary_(sh);
 }
 
 /** For the maker only: builds the Start tab once, before the sheet is shared as a copy link. */
-function prepareTemplate() {
+function prepareTemplate() { startTab_(TEXT.en); }
+function prepareTemplateThai() { startTab_(TEXT.th); }
+function startTab_(T) {
   const ss = SpreadsheetApp.getActive();
-  const sh = ss.getSheetByName('Start') || ss.insertSheet('Start', 0);
-  const heads = ['Why you can trust it', 'Check it yourself', 'Good to know'];
-  const lines = ['Find the subscriptions you forgot about', '',
-    '1.  At the top of this page, click  ▶ Subscription Checker  >  Find my subscriptions.',
-    '     The menu appears a few seconds after the page opens.',
-    '2.  Google asks for permission. Choose your account.',
-    '     If you see "Google hasn\'t verified this app", click Advanced, then "Go to Subscription Checker". Then click Allow.',
-    '     You see this warning because this is your own private copy, not an app from a store.',
-    '3.  If nothing happens after you allow it, click  Find my subscriptions  once more.',
-    '4.  Your list opens. Choose Yes or No for each one, then use the "How to cancel" link.', '',
-    heads[0],
-    'It asks for two permissions only: read your Gmail, and edit this one sheet.',
-    'It cannot send email. It cannot change or delete anything in Gmail. It cannot open your other files.',
-    'It has no permission to contact any website or server, so your data has nowhere to go. The maker never sees it.',
-    'It never cancels anything, and it never opens links from your emails.', '',
-    heads[1],
-    'See every line of the code: click Extensions > Apps Script. You can paste it into any AI assistant and ask "is this safe?"',
-    'See the permissions: in that same window, click Project Settings and tick "Show appsscript.json". The whole list is two lines.',
-    'Remove its access whenever you like: myaccount.google.com/connections', '',
-    heads[2],
-    'It only finds services that email you a receipt. Add the others by hand under the list.',
-    'Costs and dates are estimates. Check the receipt before you decide.'];
+  const sh = ss.getSheetByName(T.start) || ss.insertSheet(T.start, 0);
+  const heads = T.startHeads, lines = T.startLines;
   sh.clear();
   sh.getRange(1, 1, lines.length, 1).setValues(lines.map(l => [l])).setFontSize(12).setWrap(true);
   sh.setColumnWidth(1, 760);
@@ -252,6 +236,107 @@ function prepareTemplate() {
  * An email becomes { service, kind, amount, currency, every, date, id }.
  */
 const DAY = 86400000;
+
+/** Every word shown on screen, in English and Thai. The Thai copy of the sheet is the one with a tab named เริ่มต้น. */
+const TEXT = {
+  en: {
+    tab: 'Subscriptions', start: 'Start', menu: '▶ Subscription Checker', find: 'Find my subscriptions',
+    head: ['Service', 'Still using it?', 'Why check it', 'Cost', 'Currency', 'Every', 'Cost per year', 'Last charged',
+      'Next charge (estimate)', 'Status', 'How to cancel', 'Reminder', 'Receipt', 'Id'],
+    answers: ['Yes', 'No', 'Not sure'],
+    every: { week: 'week', month: 'month', year: 'year' },
+    status: { active: 'Active', cancelled: 'Cancelled', ended: 'Probably ended', trial: 'Free trial' },
+    via: ' (via {0})', payment: '{0} payment', cancel: 'How to cancel', remind: 'Add to my calendar', receipt: 'See receipt',
+    title: 'Subscription Checker', perYear: 'You pay per year', save: 'You can save per year',
+    hint: 'Only finds services that email you a receipt. Add others by hand below the list.',
+    busyTitle: 'A scan is already running', busyBody: 'Please wait for it to finish. It takes a minute or two.',
+    waitTitle: 'Please wait', waitBody: 'Reading your receipts. This takes a minute or two.',
+    failTitle: 'The scan did not finish', gmailBusy: 'Gmail is busy right now. ',
+    failBody: 'Please try again in a few minutes. Nothing in your Gmail was changed.\n\nDetails: ',
+    done: 'Done',
+    found: n => 'Found ' + n + ' subscription' + (n === 1 ? '' : 's') + '. Choose Yes or No in "Still using it?" to see what you can save.',
+    none: 'No subscriptions found in your receipts. You can add them by hand in the list.',
+    partial: '\n\nYou have a lot of billing emails, so some older ones were skipped.',
+    why: { no: 'You said you do not use it: cancel', trial: 'Free trial: check when it starts charging',
+      notice: 'Renewal notice received: it will charge soon', unclear: 'Could not tell which service this is: open the receipt to check',
+      same: 'May be the same payment as {0}: open the receipt to check', often: 'Could not tell how often it charges',
+      up: 'Price went up from {0} to {1}', change: 'Price change announced', failed: 'Last payment failed',
+      soon: 'Charges again in about {0} days', twins: 'Same type as {0} ({1})' },
+    groups: {},
+    calTitle: 'Keep or cancel {0}?', calBody: 'It should charge again around {0}. Decide before then.',
+    startHeads: ['Why you can trust it', 'Check it yourself', 'Good to know'],
+    startLines: ['Find the subscriptions you forgot about', '',
+      '1.  At the top of this page, click  ▶ Subscription Checker  >  Find my subscriptions.',
+      '     The menu appears a few seconds after the page opens.',
+      '2.  Google asks for permission. Choose your account.',
+      '     If you see "Google hasn\'t verified this app", click Advanced, then "Go to Subscription Checker". Then click Allow.',
+      '     You see this warning because this is your own private copy, not an app from a store.',
+      '3.  If nothing happens after you allow it, click  Find my subscriptions  once more.',
+      '4.  Your list opens. Choose Yes or No for each one, then use the "How to cancel" link.', '',
+      'Why you can trust it',
+      'It asks for two permissions only: read your Gmail, and edit this one sheet.',
+      'It cannot send email. It cannot change or delete anything in Gmail. It cannot open your other files.',
+      'It has no permission to contact any website or server, so your data has nowhere to go. The maker never sees it.',
+      'It never cancels anything, and it never opens links from your emails.', '',
+      'Check it yourself',
+      'See every line of the code: click Extensions > Apps Script. You can paste it into any AI assistant and ask "is this safe?"',
+      'See the permissions: in that same window, click Project Settings and tick "Show appsscript.json". The whole list is two lines.',
+      'Remove its access whenever you like: myaccount.google.com/connections', '',
+      'Good to know',
+      'It only finds services that email you a receipt. Add the others by hand under the list.',
+      'Costs and dates are estimates. Check the receipt before you decide.'],
+  },
+  th: {
+    tab: 'ค่าสมาชิก', start: 'เริ่มต้น', menu: '▶ Subscription Checker', find: 'หาค่าสมาชิกของฉัน',
+    head: ['บริการ', 'ยังใช้อยู่ไหม', 'ทำไมควรดู', 'ราคา', 'สกุลเงิน', 'รอบจ่าย', 'ราคาต่อปี', 'ตัดเงินล่าสุด',
+      'ตัดเงินครั้งหน้า (ประมาณ)', 'สถานะ', 'วิธียกเลิก', 'เตือนความจำ', 'ใบเสร็จ', 'Id'],
+    answers: ['ยังใช้', 'ไม่ใช้', 'ไม่แน่ใจ'],
+    every: { week: 'รายสัปดาห์', month: 'รายเดือน', year: 'รายปี' },
+    status: { active: 'ใช้งานอยู่', cancelled: 'ยกเลิกแล้ว', ended: 'น่าจะหยุดแล้ว', trial: 'ทดลองใช้ฟรี' },
+    via: ' (ผ่าน {0})', payment: 'จ่ายผ่าน {0}', cancel: 'วิธียกเลิก', remind: 'เพิ่มในปฏิทิน', receipt: 'ดูใบเสร็จ',
+    title: 'Subscription Checker', perYear: 'จ่ายรวมต่อปี', save: 'ประหยัดได้ต่อปี',
+    hint: 'เจอเฉพาะบริการที่ส่งใบเสร็จเข้าอีเมล บริการอื่นพิมพ์เพิ่มเองใต้รายการได้',
+    busyTitle: 'กำลังสแกนอยู่แล้ว', busyBody: 'รอให้เสร็จก่อน ใช้เวลา 1–2 นาที',
+    waitTitle: 'รอสักครู่', waitBody: 'กำลังอ่านใบเสร็จ ใช้เวลา 1–2 นาที',
+    failTitle: 'สแกนไม่สำเร็จ', gmailBusy: 'ตอนนี้ Gmail ไม่ว่าง ',
+    failBody: 'ลองใหม่ในอีกไม่กี่นาที ไม่มีอะไรใน Gmail ของคุณถูกแก้ไข\n\nรายละเอียด: ',
+    done: 'เสร็จแล้ว',
+    found: n => 'เจอค่าสมาชิก ' + n + ' รายการ เลือก "ยังใช้" หรือ "ไม่ใช้" ในช่อง "ยังใช้อยู่ไหม" เพื่อดูว่าประหยัดได้เท่าไร',
+    none: 'ไม่เจอค่าสมาชิกในใบเสร็จของคุณ พิมพ์เพิ่มเองในรายการได้',
+    partial: '\n\nคุณมีอีเมลเรียกเก็บเงินเยอะ อีเมลเก่าบางฉบับจึงถูกข้ามไป',
+    why: { no: 'คุณตอบว่าไม่ใช้แล้ว: ยกเลิกได้เลย', trial: 'ทดลองใช้ฟรี: เช็กว่าจะเริ่มเก็บเงินวันไหน',
+      notice: 'มีอีเมลแจ้งต่ออายุ: ใกล้จะตัดเงิน', unclear: 'ไม่รู้ว่าเป็นบริการอะไร: เปิดใบเสร็จดู',
+      same: 'อาจเป็นการจ่ายเดียวกับ {0}: เปิดใบเสร็จดู', often: 'ไม่รู้ว่าตัดเงินบ่อยแค่ไหน',
+      up: 'ราคาขึ้นจาก {0} เป็น {1}', change: 'มีประกาศเปลี่ยนราคา', failed: 'การจ่ายครั้งล่าสุดไม่สำเร็จ',
+      soon: 'จะตัดเงินอีกในราว {0} วัน', twins: 'ประเภทเดียวกับ {0} ({1})' },
+    groups: { 'Video streaming': 'ดูหนังและซีรีส์', 'Music': 'ฟังเพลง', 'AI assistant': 'ผู้ช่วย AI', 'Cloud storage': 'พื้นที่เก็บไฟล์', 'Design': 'งานออกแบบ' },
+    calTitle: 'จะใช้ {0} ต่อหรือยกเลิก?', calBody: 'น่าจะตัดเงินอีกครั้งราววันที่ {0} ตัดสินใจก่อนวันนั้น',
+    startHeads: ['ทำไมไว้ใจได้', 'ตรวจเองได้', 'ควรรู้'],
+    startLines: ['หาค่าสมาชิกที่ลืมยกเลิก', '',
+      '1.  ที่แถบเมนูด้านบน กด  ▶ Subscription Checker  >  หาค่าสมาชิกของฉัน',
+      '     เมนูจะขึ้นหลังเปิดหน้านี้ไม่กี่วินาที ใช้บนคอมพิวเตอร์ เมนูไม่ขึ้นในแอปมือถือ',
+      '2.  Google จะขออนุญาต เลือกบัญชีของคุณ',
+      '     ถ้าเจอ "Google ยังไม่ได้ยืนยันแอปนี้" กด ขั้นสูง (Advanced) แล้วกด "ไปที่ Subscription Checker" จากนั้นกด อนุญาต (Allow)',
+      '     ที่มีคำเตือนนี้ เพราะไฟล์นี้เป็นสำเนาส่วนตัวของคุณ ไม่ใช่แอปจากสโตร์',
+      '3.  ถ้าอนุญาตแล้วไม่มีอะไรเกิดขึ้น กด  หาค่าสมาชิกของฉัน  อีกครั้ง',
+      '4.  รายการจะขึ้นมา เลือก ยังใช้ หรือ ไม่ใช้ ในแต่ละแถว แล้วกดลิงก์ "วิธียกเลิก"', '',
+      'ทำไมไว้ใจได้',
+      'ขอสิทธิ์แค่ 2 อย่าง: อ่าน Gmail ของคุณ และแก้ไฟล์นี้ไฟล์เดียว',
+      'ส่งอีเมลไม่ได้ แก้หรือลบอะไรใน Gmail ไม่ได้ เปิดไฟล์อื่นของคุณไม่ได้',
+      'ไม่มีสิทธิ์ติดต่อเว็บไซต์หรือเซิร์ฟเวอร์ใด ข้อมูลของคุณจึงไม่มีทางออกไปไหน คนทำไม่เห็นข้อมูลของคุณ',
+      'ไม่ยกเลิกอะไรแทนคุณ และไม่เปิดลิงก์จากอีเมลของคุณ', '',
+      'ตรวจเองได้',
+      'ดูโค้ดทุกบรรทัด: กด ส่วนขยาย (Extensions) > Apps Script จะคัดลอกไปถาม AI ตัวไหนก็ได้ว่า "โค้ดนี้ปลอดภัยไหม"',
+      'ดูรายการสิทธิ์: ในหน้าต่างเดียวกัน กด การตั้งค่าโปรเจ็กต์ (Project Settings) แล้วติ๊ก "Show appsscript.json" ทั้งรายการมี 2 บรรทัด',
+      'ถอนสิทธิ์ได้ทุกเมื่อที่ myaccount.google.com/connections', '',
+      'ควรรู้',
+      'เจอเฉพาะบริการที่ส่งใบเสร็จเข้าอีเมล บริการอื่นพิมพ์เพิ่มเองใต้รายการได้',
+      'ราคาและวันที่เป็นค่าประมาณ เปิดใบเสร็จดูก่อนตัดสินใจ'],
+  },
+};
+function fill_(s, a, b) { return s.split('{0}').join(a).split('{1}').join(b); }
+function isNo_(v) { return v === TEXT.en.answers[1] || v === TEXT.th.answers[1]; }
+function isActive_(v) { return v === TEXT.en.status.active || v === TEXT.th.status.active; }
 
 // Billing senders that charge on behalf of many services.
 const RESELLERS = [
@@ -585,12 +670,14 @@ function ymd_(ms) {
 }
 
 /** A ready-made Google Calendar event three days before the next charge. The user saves it; no permission needed. */
-function remindLink_(sub, now) {
+function remindLink_(sub, now, T) {
+  T = T || TEXT.en;
+  const y = ymd_(sub.next || now);
   if (sub.state !== 'active' || !sub.next || sub.next < now) return '';
   const when = Math.max(sub.next - 3 * DAY, now);
-  return 'https://calendar.google.com/calendar/render?action=TEMPLATE&text=' + encodeURIComponent('Keep or cancel ' + sub.service + '?')
+  return 'https://calendar.google.com/calendar/render?action=TEMPLATE&text=' + encodeURIComponent(fill_(T.calTitle, sub.service))
     + '&dates=' + ymd_(when) + '/' + ymd_(when + DAY)
-    + '&details=' + encodeURIComponent('It should charge again around ' + new Date(sub.next).toDateString() + '. Decide before then.');
+    + '&details=' + encodeURIComponent(fill_(T.calBody, T === TEXT.en ? new Date(sub.next).toDateString() : y.slice(6, 8) + '/' + y.slice(4, 6) + '/' + y.slice(0, 4)));
 }
 
 function perYear_(amount, every) {
@@ -598,21 +685,21 @@ function perYear_(amount, every) {
 }
 
 /** Reasons to look at a subscription, most urgent first. */
-function reasons_(sub, all, using, now) {
+function reasons_(sub, all, using, now, T) {
   if (sub.state !== 'active') return [];
-  const r = [];
+  const r = [], W = (T = T || TEXT.en).why;
   const days = sub.next ? Math.ceil((sub.next - now) / DAY) : null;
-  if (using === 'No') r.push('You said you do not use it: cancel');
-  if (sub.trial) r.push('Free trial: check when it starts charging');
-  if (sub.notice) r.push('Renewal notice received: it will charge soon');
-  if (sub.unclear) r.push('Could not tell which service this is: open the receipt to check');
-  if (sub.sameAs) r.push('May be the same payment as ' + sub.sameAs + ': open the receipt to check');
-  else if (!sub.every && !sub.trial) r.push('Could not tell how often it charges');
-  if (sub.was) r.push('Price went up from ' + sub.was + ' to ' + sub.amount);
-  if (sub.priceNotice) r.push('Price change announced');
-  if (sub.failed) r.push('Last payment failed');
-  if (days !== null && days >= 0 && days <= (sub.every === 'year' ? 30 : 7)) r.push('Charges again in about ' + days + ' days');
+  if (isNo_(using)) r.push(W.no);
+  if (sub.trial) r.push(W.trial);
+  if (sub.notice) r.push(W.notice);
+  if (sub.unclear) r.push(W.unclear);
+  if (sub.sameAs) r.push(fill_(W.same, sub.sameAs));
+  else if (!sub.every && !sub.trial) r.push(W.often);
+  if (sub.was) r.push(fill_(W.up, sub.was, sub.amount));
+  if (sub.priceNotice) r.push(W.change);
+  if (sub.failed) r.push(W.failed);
+  if (days !== null && days >= 0 && days <= (sub.every === 'year' ? 30 : 7)) r.push(fill_(W.soon, days));
   const twins = sub.group ? all.filter(o => o !== sub && o.state === 'active' && o.group === sub.group) : [];
-  if (twins.length) r.push('Same type as ' + twins.map(t => t.service).join(', ') + ' (' + sub.group.toLowerCase() + ')');
+  if (twins.length) r.push(fill_(W.twins, twins.map(t => t.service).join(', '), T.groups[sub.group] || sub.group.toLowerCase()));
   return r;
 }

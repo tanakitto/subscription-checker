@@ -4,7 +4,7 @@ A free Google Sheet that reads the receipts in your Gmail and lists the subscrip
 
 It runs inside your own Google account. There is no server, no sign-up and no tracking.
 
-**[Make your own copy](https://docs.google.com/spreadsheets/d/1bZDktuqLd3VMa31y4gJDqv1jid4xfLRVpkBtdBAvUa8/copy)** · [Guide in Thai](https://tanakitto.me/subscription-checker/)
+**[Make your own copy (English)](https://docs.google.com/spreadsheets/d/1bZDktuqLd3VMa31y4gJDqv1jid4xfLRVpkBtdBAvUa8/copy)** · **[ทำสำเนาฉบับภาษาไทย](https://docs.google.com/spreadsheets/d/1zGtG9VbRHAKtssitr8yG3he6BaIgdbS1HIAzy5AFJsQ/copy)** · [Guide in Thai](https://tanakitto.me/subscription-checker/)
 
 ## How to use it
 
@@ -50,13 +50,17 @@ Your copy is a private script that only you run, and Google shows "hasn't verifi
 - Tested with English and Thai receipts. Other languages may be missed.
 - Some payment companies do not name the service in their receipts. Those rows say so.
 
+## Languages
+
+The sheet comes in English and Thai. Both use the same code: every word shown on screen lives in one table (`TEXT` in `Detect.gs`), and the sheet shows Thai when it has a tab named `เริ่มต้น`.
+
 ## Files
 
 - `apps-script/Code.gs`: the menu, the Gmail reading and the sheet writing.
 - `apps-script/Detect.gs`: the rules that turn an email into a subscription. No Google calls.
 - `apps-script/appsscript.json`: the permissions.
 - `dist/Code.gs`: the two files joined, as pasted into the sheet.
-- `test/test.js`: 31 tests that run the real files against a fake Gmail. All mailbox data in the tests is invented.
+- `test/test.js`: 34 tests that run the real files against a fake Gmail. All mailbox data in the tests is invented.
 
 Run the tests with Node 18 or later:
 
